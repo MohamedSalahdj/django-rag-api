@@ -1,0 +1,80 @@
+# Local development stack: Django + Celery worker + Celery beat + PostgreSQL (pgvector) + Redis.
+#   docker compose up --build
+# Variables come from `.env` (see `.env.example`).
+
+x-django: &django
+  build:
+    context: .
+    args:
+      REQUIREMENTS: dev
+  image: rag-django:dev
+  env_file: .env
+  environment:
+    # Override host-oriented values from .env with in-network service names.
+    DJANGO_SETTINGS_MODULE: config.settings.dev
+    DATABASE_URL: postgres://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-rag}@db:5432/${POSTGRES_DB:-rag}
+    REDIS_URL: redis://redis:6379/0
+    REDIS_CACHE_URL: redis://redis:6379/1
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/0
+  volumes:
+    - .:/app
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-rag}
+      POSTGRES_USER: ${POSTGRES_USER:-rag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  web:
+    <<: *django
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py runserver 0.0.0.0:8000"
+    ports:
+      - "${DJANGO_HOST_PORT:-8000}:8000"
+
+  worker:
+    <<: *django
+    # Auto-restarts the worker when Python files change.
+    command: watchfiles --filter python "celery -A config worker -l INFO" /app
+
+  beat:
+    <<: *django
+    command: celery -A config beat -l INFO -s /tmp/celerybeat-schedule
+
+volumes:
+  pgdata:
+  redisdata:
