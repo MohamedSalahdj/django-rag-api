@@ -5,3 +5,4 @@ drf-spectacular~=0.28
 django-environ~=0.12
 django-cors-headers~=4.7
 psycopg[binary]~=3.2
+celery[redis]~=5.5
